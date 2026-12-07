@@ -1940,8 +1940,8 @@ function renderProvider(provider) {
   const displayOnlyLabels = new Set(['account', 'billing_period']);
   const fallbackPrimaries = primaryCandidates.filter(window => window !== weeklyWindow && !displayOnlyLabels.has(window.label));
   const explicitSessionWindow = windowByLabel(provider, 'session');
-  const weeklyOnlyQuota = Boolean(weeklyWindow && !explicitSessionWindow && ['openai-codex', 'xai-oauth'].includes(provider.provider));
-  const sessionWindow = explicitSessionWindow || (weeklyOnlyQuota ? null : fallbackPrimaries.shift()) || null;
+  const sessionWindow = explicitSessionWindow || fallbackPrimaries.shift() || null;
+  const weeklyOnlyQuota = Boolean(weeklyWindow && !sessionWindow);
   const secondWindow = weeklyWindow || fallbackPrimaries.shift() || null;
   const primaries = [sessionWindow, secondWindow].filter(Boolean);
   const secondaries = secondaryWindows(provider, primaries);
