@@ -1313,6 +1313,25 @@ const sessionCell = firstCell(withSession);
 if (!sessionCell.includes('5h window') || sessionCell.includes('No 5h quota')) {
   throw new Error('an explicit session window must stay in the 5h cell');
 }
+const withCredits = renderProvider({
+  provider: 'openai-codex',
+  status: 'ok',
+  source: 'test',
+  windows: [
+    {
+      label: 'weekly', percent_used: 25, percent_remaining: 75,
+      reset_at: new Date(Date.now() + 4 * 86400000).toISOString(), meta: {}
+    },
+    { label: 'credits', percent_used: null, percent_remaining: null, remaining_text: '12.50 credits' }
+  ]
+});
+const creditsCell = firstCell(withCredits);
+if (!creditsCell.includes('No 5h quota') || creditsCell.includes('pacebar') || creditsCell.includes('— used')) {
+  throw new Error('a Codex credits balance must not fill the 5h cell');
+}
+if (!withCredits.includes('>credits<') || !withCredits.includes('secondary')) {
+  throw new Error('credits balance must stay in the secondary details');
+}
 """
         node = shutil.which("node")
         self.assertIsNotNone(node)

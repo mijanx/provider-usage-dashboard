@@ -1937,7 +1937,7 @@ function renderProvider(provider) {
   const snap = snapshotInfo(provider);
   const weeklyWindow = windowByLabel(provider, 'weekly');
   const primaryCandidates = primaryWindows(provider);
-  const displayOnlyLabels = new Set(['account', 'billing_period']);
+  const displayOnlyLabels = new Set(['account', 'billing_period', 'credits']);
   const fallbackPrimaries = primaryCandidates.filter(window => window !== weeklyWindow && !displayOnlyLabels.has(window.label));
   const explicitSessionWindow = windowByLabel(provider, 'session');
   const sessionWindow = explicitSessionWindow || fallbackPrimaries.shift() || null;
