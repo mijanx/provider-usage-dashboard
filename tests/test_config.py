@@ -840,6 +840,72 @@ port: 9876
             )
             self.assertEqual(json.loads(profile_path.read_text()), {"credential_pool": {}})
 
+    def test_expired_codex_jwt_refreshes_despite_recent_last_refresh(self):
+        with tempfile.TemporaryDirectory() as td:
+            auth_path = Path(td) / "auth.json"
+            auth_path.write_text(
+                json.dumps(
+                    {
+                        "credential_pool": {
+                            "openai-codex": [
+                                {
+                                    "id": "codex",
+                                    "access_token": jwt_with_exp(1),
+                                    "refresh_token": "old-refresh",
+                                    "last_refresh": app.datetime.now(app.timezone.utc).isoformat(),
+                                }
+                            ]
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            service = app.UsageService(app.AppConfig(auth_path=str(auth_path)))
+            credential = service.auth.credentials("openai-codex")[0]
+            old_http_json = app.http_json
+            try:
+                app.http_json = lambda *args, **kwargs: {"access_token": "new-access", "refresh_token": "new-refresh"}
+                refreshed = service._refresh_codex_if_needed(credential)
+            finally:
+                app.http_json = old_http_json
+
+            self.assertEqual(refreshed["access_token"], "new-access")
+
+    def test_codex_without_expiry_skips_refresh_when_last_refresh_is_recent(self):
+        with tempfile.TemporaryDirectory() as td:
+            auth_path = Path(td) / "auth.json"
+            auth_path.write_text(
+                json.dumps(
+                    {
+                        "credential_pool": {
+                            "openai-codex": [
+                                {
+                                    "id": "codex",
+                                    "access_token": "opaque-token",
+                                    "refresh_token": "old-refresh",
+                                    "last_refresh": app.datetime.now(app.timezone.utc).isoformat(),
+                                }
+                            ]
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            service = app.UsageService(app.AppConfig(auth_path=str(auth_path)))
+            credential = service.auth.credentials("openai-codex")[0]
+
+            def fail_refresh(*args, **kwargs):
+                raise AssertionError("opaque token with a recent last_refresh must not refresh")
+
+            old_http_json = app.http_json
+            try:
+                app.http_json = fail_refresh
+                refreshed = service._refresh_codex_if_needed(credential)
+            finally:
+                app.http_json = old_http_json
+
+            self.assertEqual(refreshed["access_token"], "opaque-token")
+
     def test_codex_refresh_persists_global_provider_singleton_tokens(self):
         with tempfile.TemporaryDirectory() as td:
             hermes_root = Path(td) / ".hermes"
@@ -1042,8 +1108,6 @@ port: 9876
                             "current_interval_remaining_percent": 42.5,
                             "current_interval_status": "available",
                             "start_time": 1783677600000,
-                            # The API can report less than the nominal five-hour
-                            # span while this is still the general session pool.
                             "end_time": 1783692000000,
                             "current_weekly_remaining_percent": 80,
                             "current_weekly_status": "available",
@@ -1067,6 +1131,7 @@ port: 9876
             self.assertEqual(result.windows[0].remaining_text, "42.5% left")
             self.assertEqual(result.windows[0].meta["source_model"], "general")
             self.assertEqual(result.windows[0].meta["window_start"], "2026-07-10T10:00:00Z")
+            self.assertEqual(result.windows[0].meta["window_end"], "2026-07-10T14:00:00Z")
             self.assertEqual(result.windows[-1].label, "weekly")
             self.assertEqual(result.windows[-1].remaining_text, "80.0% left")
 
@@ -1139,9 +1204,7 @@ port: 9876
             app.Window(label="weekly-sonnet", percent_remaining=53.0, percent_used=47.0),
         ]
         statusline_windows = [
-            # stale 5h/statusline sessions must not override the API value
             app.Window(label="session", percent_remaining=88.0, percent_used=12.0, reset_at=past),
-            # live Claude Code statusline weekly can disagree with Anthropic account usage
             app.Window(label="weekly", percent_remaining=91.0, percent_used=9.0, reset_at=future),
         ]
 

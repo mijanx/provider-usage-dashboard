@@ -1,7 +1,5 @@
 name: CI
 
-# Local runner only, trusted pushes only (no pull_request trigger: this repo is
-# public, so PR code must never reach the persistent runner).
 on:
   push:
   workflow_dispatch:
