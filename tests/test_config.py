@@ -1312,17 +1312,15 @@ port: 9876
                 [8 * 60 * 60, 5 * 24 * 60 * 60],
             )
 
-    def test_weekly_only_codex_and_xai_show_no_5h_quota_without_empty_graph(self):
-        self.assertIn("const weeklyOnlyQuota =", app.HTML)
-        self.assertIn("['openai-codex', 'xai-oauth'].includes(provider.provider)", app.HTML)
-        self.assertIn("No 5h quota", app.HTML)
-        self.assertIn("noWindowMessage", app.HTML)
-        self.assertIn("${noWindowMessage ? '' : `<div class=\"pacebar", app.HTML)
-
     @unittest.skipUnless(shutil.which("node"), "node is required for embedded renderer behavior")
     def test_weekly_only_renderer_behavior_keeps_weekly_pace_and_hides_5h_graph(self):
         script = app.HTML.split("<script>", 1)[1].split("async function load()", 1)[0]
         probe = r"""
+function firstCell(html) {
+  const start = html.indexOf('<div class="pcell">');
+  const next = html.indexOf('<div class="pcell">', start + 1);
+  return html.slice(start, next === -1 ? undefined : next);
+}
 const unavailable = renderPrimaryCell({}, null, '5h window', null, 'No 5h quota');
 if (!unavailable.includes('<span class="pcell__values">No 5h quota</span>') || unavailable.includes('pacebar')) {
   throw new Error('no-5h cell must visibly explain the missing quota without a graph');
@@ -1334,7 +1332,7 @@ const customMarker = windowExpectedUsed({
 if (customMarker < 49 || customMarker > 51) {
   throw new Error(`reported custom duration was ignored: ${customMarker}`);
 }
-for (const providerId of ['openai-codex', 'xai-oauth']) {
+for (const providerId of ['openai-codex', 'xai-oauth', 'zai', 'future-provider']) {
   const rendered = renderProvider({
     provider: providerId,
     status: 'ok',
@@ -1344,10 +1342,75 @@ for (const providerId of ['openai-codex', 'xai-oauth']) {
       reset_at: new Date(Date.now() + 4 * 86400000).toISOString(), meta: {}
     }]
   });
-  if (!rendered.includes('No 5h quota')) throw new Error(`${providerId} missing no-5h explanation`);
+  const cell = firstCell(rendered);
+  if (!cell.includes('No 5h quota') || cell.includes('pacebar')) {
+    throw new Error(`${providerId} 5h cell must explain the missing quota without a graph`);
+  }
   if (!rendered.includes('pacebar__marker') || !rendered.includes('pace marker = even-burn target')) {
     throw new Error(`${providerId} weekly pace marker missing`);
   }
+}
+const withSessionFallback = renderProvider({
+  provider: 'openai-codex',
+  status: 'ok',
+  source: 'test',
+  windows: [
+    { label: '8h', percent_used: 10, percent_remaining: 90, reset_at: customEnd, meta: {window_seconds: 8 * 60 * 60} },
+    { label: 'weekly', percent_used: 25, percent_remaining: 75, reset_at: new Date(Date.now() + 4 * 86400000).toISOString(), meta: {} }
+  ]
+});
+const fallbackCell = firstCell(withSessionFallback);
+if (!fallbackCell.includes('>8h<') || fallbackCell.includes('No 5h quota')) {
+  throw new Error('a non-weekly quota window must stay in the 5h cell');
+}
+const withSession = renderProvider({
+  provider: 'anthropic',
+  status: 'ok',
+  source: 'test',
+  windows: [
+    { label: 'session', percent_used: 10, percent_remaining: 90, reset_at: customEnd, meta: {} },
+    { label: 'weekly', percent_used: 25, percent_remaining: 75, reset_at: new Date(Date.now() + 4 * 86400000).toISOString(), meta: {} }
+  ]
+});
+const sessionCell = firstCell(withSession);
+if (!sessionCell.includes('5h window') || sessionCell.includes('No 5h quota')) {
+  throw new Error('an explicit session window must stay in the 5h cell');
+}
+const withCredits = renderProvider({
+  provider: 'openai-codex',
+  status: 'ok',
+  source: 'test',
+  windows: [
+    {
+      label: 'weekly', percent_used: 25, percent_remaining: 75,
+      reset_at: new Date(Date.now() + 4 * 86400000).toISOString(), meta: {}
+    },
+    { label: 'credits', percent_used: null, percent_remaining: null, remaining_text: '12.50 credits' }
+  ]
+});
+const creditsCell = firstCell(withCredits);
+if (!creditsCell.includes('No 5h quota') || creditsCell.includes('pacebar') || creditsCell.includes('— used')) {
+  throw new Error('a Codex credits balance must not fill the 5h cell');
+}
+const creditsSecondary = withCredits.slice(withCredits.indexOf('class="secondary"'));
+if (!creditsSecondary.includes('>credits<') || !creditsSecondary.includes('12.50 credits') || creditsSecondary.includes('— used')) {
+  throw new Error('credits balance text must stay in the secondary details');
+}
+const creditsOnly = renderProvider({
+  provider: 'openai-codex',
+  status: 'ok',
+  source: 'test',
+  windows: [
+    { label: 'credits', percent_used: null, percent_remaining: null, remaining_text: '12.50 credits' }
+  ]
+});
+const creditsOnlyCell = firstCell(creditsOnly);
+if (creditsOnlyCell.includes('>credits<') || creditsOnlyCell.includes('12.50 credits')) {
+  throw new Error('a credits-only balance must not fill the 5h cell');
+}
+const creditsOnlySecondary = creditsOnly.slice(creditsOnly.indexOf('class="secondary"'));
+if (!creditsOnlySecondary.includes('12.50 credits')) {
+  throw new Error('a credits-only balance must stay visible in the secondary details');
 }
 """
         node = shutil.which("node")
@@ -1369,21 +1432,9 @@ for (const providerId of ['openai-codex', 'xai-oauth']) {
             '<span class="used">${pct(window.percent_remaining)} left</span>',
             app.HTML,
         )
-        self.assertIn(
-            '<div class="secondary__item__pct">${pct(window.percent_used)} used</div>',
-            app.HTML,
-        )
+        self.assertIn("${pct(window.percent_used)} used", app.HTML)
+        self.assertIn("esc(window.remaining_text || '—')", app.HTML)
         self.assertIn("live · statusline", app.HTML)
-
-    def test_weekly_provider_keeps_non_display_fallback_in_session_cell(self):
-        self.assertIn(
-            "const sessionWindow = explicitSessionWindow || (weeklyOnlyQuota ? null : fallbackPrimaries.shift()) || null;",
-            app.HTML,
-        )
-        self.assertIn(
-            "const weeklyOnlyQuota = Boolean(weeklyWindow && !explicitSessionWindow",
-            app.HTML,
-        )
 
     def test_root_html_is_sent_with_no_store_cache_header(self):
         self.assertIn('self.send_header("Cache-Control", "no-store")', APP_PATH.read_text())

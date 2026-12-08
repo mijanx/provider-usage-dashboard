@@ -1860,15 +1860,17 @@ function renderSecondaryWindow(provider, window) {
   const tone = toneForWindow(provider, window);
   const cls = toneClasses(tone);
   const aliases = aliasText(window);
-  const used = Math.max(0, Math.min(100, Number(window.percent_used ?? 0)));
+  const hasPercent = window.percent_used !== null && window.percent_used !== undefined && Number.isFinite(Number(window.percent_used));
+  const used = hasPercent ? Math.max(0, Math.min(100, Number(window.percent_used))) : 0;
+  const detail = hasPercent ? `${pct(window.percent_used)} used` : esc(window.remaining_text || '—');
   return `
     <div class=\"secondary__item\">
       <div class=\"secondary__item__name\">
         <span>${esc(window.label)}</span>
         ${aliases ? `<span class=\"dim\">· ${esc(aliases)}</span>` : ''}
       </div>
-      <div class=\"pacebar ${cls.bar}\"><div class=\"pacebar__fill\" style=\"width:${used.toFixed(1)}%\"></div></div>
-      <div class=\"secondary__item__pct\">${pct(window.percent_used)} used</div>
+      ${hasPercent ? `<div class=\"pacebar ${cls.bar}\"><div class=\"pacebar__fill\" style=\"width:${used.toFixed(1)}%\"></div></div>` : ''}
+      <div class=\"secondary__item__pct\">${detail}</div>
     </div>`;
 }
 function renderResetColumn(provider, sessionWindow, weeklyWindow, secondaries) {
@@ -1885,11 +1887,11 @@ function renderProvider(provider) {
   const snap = snapshotInfo(provider);
   const weeklyWindow = windowByLabel(provider, 'weekly');
   const primaryCandidates = primaryWindows(provider);
-  const displayOnlyLabels = new Set(['account', 'billing_period']);
+  const displayOnlyLabels = new Set(['account', 'billing_period', 'credits']);
   const fallbackPrimaries = primaryCandidates.filter(window => window !== weeklyWindow && !displayOnlyLabels.has(window.label));
   const explicitSessionWindow = windowByLabel(provider, 'session');
-  const weeklyOnlyQuota = Boolean(weeklyWindow && !explicitSessionWindow && ['openai-codex', 'xai-oauth'].includes(provider.provider));
-  const sessionWindow = explicitSessionWindow || (weeklyOnlyQuota ? null : fallbackPrimaries.shift()) || null;
+  const sessionWindow = explicitSessionWindow || fallbackPrimaries.shift() || null;
+  const weeklyOnlyQuota = Boolean(weeklyWindow && !sessionWindow);
   const secondWindow = weeklyWindow || fallbackPrimaries.shift() || null;
   const primaries = [sessionWindow, secondWindow].filter(Boolean);
   const secondaries = secondaryWindows(provider, primaries);
