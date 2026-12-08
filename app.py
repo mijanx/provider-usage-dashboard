@@ -50,7 +50,6 @@ KIMI_CLIENT_ID = "17e5f671-d194-4dfb-9706-5516cb48c098"
 MINIMAX_USAGE_URL = "https://api.minimax.io/v1/token_plan/remains"
 ZAI_LIMIT_URL = "https://api.z.ai/api/monitor/usage/quota/limit"
 ZAI_MODEL_USAGE_URL = "https://api.z.ai/api/monitor/usage/model-usage?timeRange=7d"
-XAI_ME_URL = "https://api.x.ai/v1/me"
 XAI_SUBSCRIPTIONS_URL = "https://grok.com/rest/subscriptions"
 XAI_CREDITS_URL = "https://grok.com/grok_api_v2.GrokBuildBilling/GetGrokCreditsConfig"
 
@@ -148,7 +147,6 @@ class AuthStore:
         return data
 
     def _global_fallback_path(self) -> Path | None:
-        """Return Hermes' global auth store for a profile-scoped auth path."""
         profile_dir = self.path.parent
         profiles_dir = profile_dir.parent
         hermes_dir = profiles_dir.parent
@@ -168,7 +166,6 @@ class AuthStore:
         self._cache_mtime = mtime
 
     def resolve_env_credential(self, credential: dict[str, Any]) -> str | None:
-        """Resolve env-backed credentials in the active profile, then source store."""
         source = str(credential.get("source") or "")
         if not source.startswith("env:"):
             return None
@@ -190,9 +187,6 @@ class AuthStore:
         pool = data.get("credential_pool", {}).get(provider)
         candidates = [entry for entry in (pool or []) if isinstance(entry, dict)] if isinstance(pool, list) else []
 
-        # Hermes shared auth can hold a fresher provider singleton while the credential pool
-        # still contains an expired/stale slot. The dashboard should not let that stale pool
-        # entry poison the whole provider card.
         provider_entry = self._provider_singleton_credential(data, provider)
         if provider_entry:
             candidates.append(provider_entry)
@@ -232,8 +226,6 @@ class AuthStore:
             else []
         )
 
-        # This is fallback, not a competing global pool: when the profile has usable
-        # authority, do not even read a malformed or unavailable global auth store.
         if any(self._has_auth_material(provider_name, entry) for _, provider_name, entry in profile_entries):
             entries = profile_entries
         else:
@@ -247,7 +239,7 @@ class AuthStore:
                     for entry in self._document_credentials(fallback, fallback_data, provider_name)
                 ]
             if not profile_exists and fallback is None:
-                self.load()  # Preserve the configured-path error when no auth store exists.
+                self.load()
             entries = profile_entries + fallback_entries
         if not entries:
             return []
@@ -276,9 +268,6 @@ class AuthStore:
             freshness_rank = -int(refresh_hint.timestamp()) if refresh_hint is not None else 0
             return usable_rank, alias_rank, health_rank, priority, freshness_rank
 
-        # Rank before deduplicating: stripped profile credential shells may have the
-        # same identity as a healthy global credential. Stable sorting still makes
-        # the profile entry win when both copies have equivalent health/priority.
         ordered = sorted(entries, key=sort_key)
         deduplicated: list[dict[str, Any]] = []
         seen: set[tuple[str, str]] = set()
@@ -499,9 +488,6 @@ class UsageService:
             )
             window_start = from_epoch_ms(row.get("start_time") or row.get("startTime"))
             reset_at = from_epoch_ms(row.get("end_time") or row.get("endTime"))
-            # MiniMax exposes the coding-plan session pool as the "general"
-            # current interval. Its reported start can advance within the rolling
-            # window, so the observed span is not reliably exactly five hours.
             label = "session" if source_model == "general" else source_model
             meta = {
                 "status": row.get("current_interval_status") or row.get("currentIntervalStatus"),
@@ -710,8 +696,6 @@ class UsageService:
                     elif window_seconds is not None:
                         label = f"{round(window_seconds / 3600, 1):g}h"
                     else:
-                        # Backward compatibility for the older Codex response,
-                        # where slot position was the only window semantic.
                         label = default_label
                     if label in seen_labels:
                         continue
@@ -801,17 +785,6 @@ class UsageService:
         return ProviderResult(provider="anthropic", status="ok", source=source, windows=windows, plan=str(plan).upper() if plan else None, email=email)
 
     def _merge_claude_statusline_windows(self, api_windows: list[Window], statusline_windows: list[Window]) -> list[Window]:
-        """Merge Claude Code statusline data without overriding account weekly usage.
-
-        The Anthropic OAuth usage endpoint is authoritative for the aggregate
-        account/subscription weekly quota. Claude Code statusline JSON can report
-        a different ``seven_day`` value for the currently active Claude Code
-        lane/session (observed live: API weekly 99% used while statusline weekly
-        reported 9% used). Therefore statusline may only override the 5h/session
-        primary window when current. Its weekly value is kept as a clearly-labeled
-        secondary diagnostic window so the UI never leads with the wrong weekly
-        quota again.
-        """
         session_override = next(
             (window for window in statusline_windows if window.label == "session" and self._window_reset_is_current(window)),
             None,
@@ -983,39 +956,19 @@ class UsageService:
             plan = {100: "TYPE_PURCHASE", 1024: "ANDANTE", 2048: "MODERATO", 7168: "ALLEGRETTO"}.get(weekly_limit)
         return ProviderResult(provider="kimi-coding", status="ok", source=source, windows=windows, plan=str(plan).upper() if plan else None)
 
-    # -------------------------------------------------------------------------
-    # xAI OAuth (Grok subscription account + shared weekly usage pool)
-    # -------------------------------------------------------------------------
-
     def probe_xai_oauth(self) -> ProviderResult:
-        """Probe xAI OAuth for weekly usage, identity, and subscription state.
-
-        The legacy /rest/rate-limits endpoint still rejects OAuth bearer
-        tokens. Grok's Usage UI now reads the shared subscription pool from a
-        gRPC-web billing endpoint that accepts the same OAuth token.
-        """
         token = self._xai_oauth_token()
         headers = {
             "Authorization": f"Bearer {token}",
             "Accept": "application/json",
             "User-Agent": "provider-usage-dashboard",
         }
-        # /v1/me — account validity. Keep this best-effort because usage and
-        # subscription endpoints are independently useful.
-        try:
-            http_json(XAI_ME_URL, headers=headers, timeout=self.config.timeout_seconds)
-        except Exception:
-            pass
-
-        # grok.com/rest/subscriptions — plan and subscription billing period.
         sub_payload: dict[str, Any] = {}
         try:
             sub_payload = http_json(XAI_SUBSCRIPTIONS_URL, headers=headers, timeout=self.config.timeout_seconds) or {}
         except Exception:
             pass
 
-        # Shared weekly pool shown by grok.com Settings -> Usage. This is an
-        # undocumented UI API, so failure must not erase valid plan data.
         weekly_window: Window | None = None
         try:
             weekly_window = self._xai_weekly_window(token)
@@ -1105,11 +1058,9 @@ class UsageService:
         )
 
     def _xai_oauth_token(self) -> str:
-        # Try Hermes auth store first (xai-runtime creds)
         cred = self.auth.first_credential("xai-oauth")
         if isinstance(cred, dict) and cred.get("access_token"):
             return str(cred["access_token"])
-        # Optional fallback: resolve via a locally installed Hermes xai_http helper.
         import sys as _sys
 
         helper_path = os.environ.get("HERMES_AGENT_PATH")
@@ -1256,9 +1207,6 @@ class UsageService:
                 return credential
 
         last_refresh = parse_iso(credential.get("last_refresh"))
-        # Only use last_refresh as a fallback freshness hint when the token has no
-        # decodable expiry. If the JWT says the access token is expired/near-expiry,
-        # refresh now; otherwise stale last_refresh metadata can mask a dead token.
         if token_exp is None and last_refresh and datetime.now(timezone.utc) - last_refresh < timedelta(days=8):
             return credential
 
@@ -2038,13 +1986,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def parse_xai_billing_grpc_web(raw: bytes, now: datetime | None = None) -> dict[str, Any]:
-    """Parse Grok's gRPC-web weekly-credit response without generated protobufs.
+XAI_USAGE_PERCENT_PATH = (1, 1)
+XAI_WINDOW_START_PATHS = ((1, 4, 1), (1, 8, 2, 1))
+XAI_WINDOW_END_PATHS = ((1, 5, 1), (1, 8, 3, 1))
+XAI_USAGE_PERIOD_PREFIX = (1, 6)
+XAI_USAGE_PERIOD_FLAG_PATH = (1, 8, 1)
 
-    xAI does not publish this UI protobuf schema. We intentionally extract only
-    the stable fields needed by the dashboard: usage percent and period bounds.
-    Unknown fields are ignored so additive schema changes remain harmless.
-    """
+
+def parse_xai_billing_grpc_web(raw: bytes, now: datetime | None = None) -> dict[str, Any]:
     payloads: list[bytes] = []
     grpc_status: str | None = None
     index = 0
@@ -2135,7 +2084,7 @@ def parse_xai_billing_grpc_web(raw: bytes, now: datetime | None = None) -> dict[
         item for item in fixed32
         if item[0][-1:] == (1,) and math.isfinite(item[1]) and 0.0 <= item[1] <= 100.0
     ]
-    exact = [item for item in candidates if item[0] == (1, 1)]
+    exact = [item for item in candidates if item[0] == XAI_USAGE_PERCENT_PATH]
     picked = min(exact or candidates, key=lambda item: (len(item[0]), item[2])) if (exact or candidates) else None
 
     epoch_now = int((now or datetime.now(timezone.utc)).timestamp())
@@ -2143,14 +2092,14 @@ def parse_xai_billing_grpc_web(raw: bytes, now: datetime | None = None) -> dict[
         path: value for path, value in varints
         if 1_700_000_000 <= value <= 2_100_000_000
     }
-    start_epoch = timestamp_fields.get((1, 4, 1)) or timestamp_fields.get((1, 8, 2, 1))
-    end_epoch = timestamp_fields.get((1, 5, 1)) or timestamp_fields.get((1, 8, 3, 1))
+    start_epoch = next((timestamp_fields[path] for path in XAI_WINDOW_START_PATHS if path in timestamp_fields), None)
+    end_epoch = next((timestamp_fields[path] for path in XAI_WINDOW_END_PATHS if path in timestamp_fields), None)
     if end_epoch is None:
         future = sorted(value for value in timestamp_fields.values() if value > epoch_now)
         end_epoch = future[0] if future else None
 
     has_usage_period = any(
-        (path[:2] == (1, 6)) or (path == (1, 8, 1) and value in (1, 2))
+        (path[:2] == XAI_USAGE_PERIOD_PREFIX) or (path == XAI_USAGE_PERIOD_FLAG_PATH and value in (1, 2))
         for path, value in varints
     )
     percent_used = picked[1] if picked else (
