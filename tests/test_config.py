@@ -1392,8 +1392,25 @@ const creditsCell = firstCell(withCredits);
 if (!creditsCell.includes('No 5h quota') || creditsCell.includes('pacebar') || creditsCell.includes('— used')) {
   throw new Error('a Codex credits balance must not fill the 5h cell');
 }
-if (!withCredits.includes('>credits<') || !withCredits.includes('secondary')) {
-  throw new Error('credits balance must stay in the secondary details');
+const creditsSecondary = withCredits.slice(withCredits.indexOf('class="secondary"'));
+if (!creditsSecondary.includes('>credits<') || !creditsSecondary.includes('12.50 credits') || creditsSecondary.includes('— used')) {
+  throw new Error('credits balance text must stay in the secondary details');
+}
+const creditsOnly = renderProvider({
+  provider: 'openai-codex',
+  status: 'ok',
+  source: 'test',
+  windows: [
+    { label: 'credits', percent_used: null, percent_remaining: null, remaining_text: '12.50 credits' }
+  ]
+});
+const creditsOnlyCell = firstCell(creditsOnly);
+if (creditsOnlyCell.includes('>credits<') || creditsOnlyCell.includes('12.50 credits')) {
+  throw new Error('a credits-only balance must not fill the 5h cell');
+}
+const creditsOnlySecondary = creditsOnly.slice(creditsOnly.indexOf('class="secondary"'));
+if (!creditsOnlySecondary.includes('12.50 credits')) {
+  throw new Error('a credits-only balance must stay visible in the secondary details');
 }
 """
         node = shutil.which("node")
@@ -1415,10 +1432,8 @@ if (!withCredits.includes('>credits<') || !withCredits.includes('secondary')) {
             '<span class="used">${pct(window.percent_remaining)} left</span>',
             app.HTML,
         )
-        self.assertIn(
-            '<div class="secondary__item__pct">${pct(window.percent_used)} used</div>',
-            app.HTML,
-        )
+        self.assertIn("${pct(window.percent_used)} used", app.HTML)
+        self.assertIn("esc(window.remaining_text || '—')", app.HTML)
         self.assertIn("live · statusline", app.HTML)
 
     def test_root_html_is_sent_with_no_store_cache_header(self):
